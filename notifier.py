@@ -87,34 +87,54 @@ def _num(x, fmt=".2f"):
         return str(x)
 
 
+def _px(sym, x):
+    """Price formatting by instrument: FX pairs need 5dp, gold 2dp, BTC 2dp."""
+    s = str(sym or "").upper()
+    if s in ("BTCUSD", "XAUUSD", "ETHUSD"):
+        return _num(x, ".2f")
+    if s.endswith("JPY"):
+        return _num(x, ".3f")
+    return _num(x, ".5f")
+
+
 def _setup_label(s):
     return "A · Sweep → BOS → OB/FVG retest" if s == "A" else "B · 4H zone retest + LTF CHoCH"
+
+
+def _sig_why_tg(sig):
+    """One-line rationale so the alert can be judged without opening a chart."""
+    setup = sig.get("setup", "B")
+    if setup == "A":
+        core = "Sweep → BOS → retest"
+    else:
+        core = "4H zone retest + LTF CHoCH"
+    return core
 
 
 def format_signal_tg(sig):
     """Purpose-built Telegram text for a new signal (plain text, emoji-led)."""
     d = sig.get("dir", 0)
     long_ = d == 1
-    head = "📈 LONG" if long_ else "📉 SHORT"
+    head = "LONG" if long_ else "SHORT"
+    arrow = "▲" if long_ else "▼"
     setup = sig.get("setup", "B")
+    sym = sig.get("sym", "")
     lines = [
-        "🔔 SMC SIGNAL — %s" % head,
-        "━" * 32,
-        "Symbol   → %s" % sig.get("sym", ""),
-        "Setup    → %s" % _setup_label(setup),
-        "Entry    → %s" % _num(sig.get("price")),
-        "Stop     → %s" % _num(sig.get("stop")),
-        "Target   → %s" % _num(sig.get("tp")),
-        "R:R      → 1:%.1f" % float(sig.get("rr", 0) or 0),
-        "Stop dist→ %.2f ATR" % float(sig.get("risk_atr", 0) or 0),
-        "4H bias  → %s" % ("BULL" if sig.get("bias") == 1 else "BEAR"),
-        "ADX(1H)  → %s" % sig.get("adx", "?"),
-        "Zone     → %s – %s" % (_num((sig.get("zone") or [0, 0])[0]),
-                                 _num((sig.get("zone") or [0, 0])[1]))
-        if sig.get("zone") else "Zone     → —",
-        "Time     → %s" % str(sig.get("time", ""))[:16],
-        "━" * 32,
-        "⚠️ Demo signal only — not financial advice",
+        "🔔 SMC SIGNAL · %s %s %s" % (arrow, sym, head),
+        "Setup %s  |  R:R 1:%.1f  |  %.2f ATR" % (setup, float(sig.get("rr", 0) or 0),
+                                                  float(sig.get("risk_atr", 0) or 0)),
+        "",
+        "Entry  %s" % _px(sym, sig.get("price")),
+        "Stop   %s" % _px(sym, sig.get("stop")),
+        "Target %s" % _px(sym, sig.get("tp")),
+        "",
+        "4H bias  %s  ·  1H ADX %s" % ("BULL" if sig.get("bias") == 1 else "BEAR", sig.get("adx", "?")),
+        "Zone     %s" % (("%s–%s" % (_px(sym, (sig.get("zone") or [0, 0])[0]),
+                                       _px(sym, (sig.get("zone") or [0, 0])[1])))
+                         if sig.get("zone") else "—"),
+        "Why      %s" % _sig_why_tg(sig),
+        "",
+        "%s UTC  ·  demo signal, not financial advice" % str(sig.get("time", ""))[:16],
     ]
     return "\n".join(lines)
 
@@ -123,26 +143,36 @@ def format_outcome_tg(sig, outcome):
     """Purpose-built Telegram text for a closed trade."""
     d = "LONG" if sig.get("dir", 0) == 1 else "SHORT"
     icon = {"TP": "✅", "SL": "🛑", "TIME": "⏰"}.get(outcome, "ℹ️")
-    tail = {"TP": "TARGET HIT", "SL": "STOPPED OUT", "TIME": "TIME EXIT (72 h)"}.get(outcome, outcome)
+    tail = {"TP": "TARGET HIT", "SL": "STOPPED OUT", "TIME": "TIME EXIT"}.get(outcome, outcome)
     r = sig.get("r_result", 0.0)
+    r_txt = "%.2fR" % float(r or 0)
+    if outcome == "TIME":
+        res = "flat  (time exit)" if abs(float(r or 0)) < 1e-9 else "%sR" % r_txt
+    else:
+        res = "%+.2fR" % float(r or 0)
+    sym = sig.get("sym", "")
     lines = [
-        "%s %s — %s %s" % (icon, tail, sig.get("sym", ""), d),
-        "━" * 32,
-        "Entry   → %s" % _num(sig.get("price")),
-        "Close   → %s" % _num(sig.get("close_price")),
-        "Target  → %s" % _num(sig.get("tp")),
-        "Stop    → %s" % _num(sig.get("stop")),
-        "Result  → %+.2fR" % float(r or 0),
-        "Closed  → %s UTC" % str(sig.get("closed_at", ""))[:19],
-        "━" * 32,
-        "Signal  → %s" % str(sig.get("id", ""))[:60],
+        "%s %s — %s %s" % (icon, tail, sym, d),
+        "Result  %s" % res,
+        "",
+        "Entry   %s" % _px(sym, sig.get("price")),
+        "Close   %s" % _px(sym, sig.get("close_price")),
+        "Target  %s" % _px(sym, sig.get("tp")),
+        "Stop    %s" % _px(sym, sig.get("stop")),
+        "",
+        "%s UTC" % str(sig.get("closed_at", ""))[:19],
+        "Signal  %s" % str(sig.get("id", ""))[:60],
     ]
     return "\n".join(lines)
 
 
 def format_gap_tg(hours, last_scan):
-    return "⚠️ SMC BOT RESUMED\n" + "━" * 32 + \
-           "\nNo scans for %.1f h (last %s UTC).\nAll open signals were re-checked on resume." % (hours, last_scan)
+    return "\n".join([
+        "⚠️ SMC BOT RESUMED",
+        "",
+        "No scans for %.1f h (last %s UTC)." % (hours, last_scan),
+        "All open signals were re-checked on resume.",
+    ])
 
 
 def _tg_text(subject, html):

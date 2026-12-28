@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMC 3TF Bot — Dashboard</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--green:#3fb950;--red:#f85149;--blue:#58a6ff;--orange:#d29922}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+header{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--border);background:#0d1117ee;position:sticky;top:0;z-index:10}
+header h1{font-size:17px;margin:0}
+header .tag{background:#1f6feb33;border:1px solid #1f6feb;color:var(--blue);border-radius:10px;padding:2px 9px;font-size:12px}
+header .spacer{flex:1}
+button{background:#21262d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+button:hover{background:#30363d}
+main{padding:16px;display:grid;grid-template-columns:1fr 380px;gap:16px;max-width:1600px;margin:0 auto}
+@media(max-width:1000px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px}
+.panel h2{font-size:13px;margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+#chart{width:100%;height:420px;display:block;border-radius:6px;background:#0d1117}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
+.stat{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.stat .k{color:var(--muted);font-size:11px;text-transform:uppercase}
+.stat .v{font-size:20px;font-weight:700;margin-top:2px}
+.green{color:var(--green)}.red{color:var(--red)}.blue{color:var(--blue)}.orange{color:var(--orange)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;color:var(--muted);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--border);font-size:11px;text-transform:uppercase}
+td{padding:6px;border-bottom:1px solid #21262d}
+.sigrow:hover{background:#1f2630;cursor:pointer}
+.badge{padding:1px 7px;border-radius:9px;font-size:11px;font-weight:600}
+.badge.long{background:#1a7f3733;color:var(--green);border:1px solid #1a7f37}
+.badge.short{background:#da363333;color:var(--red);border:1px solid #da3633}
+.badge.open{background:#1f6feb33;color:var(--blue)}
+.badge.tp{background:#1a7f3733;color:var(--green)}
+.badge.sl{background:#da363333;color:var(--red)}
+.badge.A{background:#9e6a0333;color:var(--orange)}
+.badge.B{background:#8957e533;color:#bc8cff}
+.symbtns{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.symbtns button{padding:4px 10px;font-size:12px}
+.symbtns button.active{background:#1f6feb;border-color:#1f6feb}
+.signal-card{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px}
+.signal-card .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.signal-card .lvl{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:12px}
+.signal-card .lvl div span{color:var(--muted);display:block;font-size:10px;text-transform:uppercase}
+#ctxline{color:var(--muted);font-size:12px;margin-top:8px;display:flex;gap:14px;flex-wrap:wrap}
+#logbox{max-height:220px;overflow:auto;font-family:monospace;font-size:11px;color:#a5b3c4;white-space:pre-wrap;background:#0d1117;border-radius:6px;padding:8px;margin-top:8px}
+.small{color:var(--muted);font-size:11px}
+.legend{display:flex;gap:14px;font-size:11px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:3px;vertical-align:middle;margin-right:4px}
+</style>
+</head>
+<body>
+<header>
+  <h1>SMC 3TF Bot</h1>
+  <span class="tag">Demo signals</span>
+  <span id="clock" class="small"></span>
+  <span class="spacer"></span>
+  <button onclick="scanNow()">Scan now</button>
+  <button onclick="testEmail()">Test email</button>
+</header>
+<main>
+  <section>
+    <div class="stats" id="stats"></div>
+    <div class="panel">
+      <div class="symbtns" id="symbtns"></div>
+      <canvas id="chart" width="1100" height="420"></canvas>
+      <div class="legend">
+        <span><i style="background:#3fb950"></i>bull</span>
+        <span><i style="background:#f85149"></i>bear</span>
+        <span><i style="background:#58a6ff"></i>signal entry</span>
+        <span><i style="background:#3fb950"></i>TP</span>
+        <span><i style="background:#f85149"></i>SL</span>
+        <span><i style="background:#d29922"></i>zone</span>
+      </div>
+      <div id="ctxline"></div>
+    </div>
+    <div class="panel" style="margin-top:16px">
+      <h2>Open / recent signals</h2>
+      <table id="sigtable"><thead><tr><th>Symbol</th><th>Setup</th><th>Dir</th><th>Entry</th><th>SL</th><th>TP</th><th>R:R</th><th>Status</th><th>Time</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+  <aside>
+    <div class="panel" style="margin-bottom:16px">
+      <h2>Active signals</h2>
+      <div id="cards"></div>
+    </div>
+    <div class="panel">
+      <h2>Scan status</h2>
+      <div id="scaninfo" class="small"></div>
+      <h2 style="margin-top:14px">Log</h2>
+      <div id="logbox"></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+let CURRENT_SYM = null, CURRENT_CHART = null, SYMBOLS = [];
+const fmt = (v, d=3) => (v===null||v===undefined||isNaN(v)) ? "—" : Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
+
+function drawChart(data){
+  const cv = document.getElementById("chart");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height, padL = 8, padR = 70, padT = 14, padB = 26;
+  ctx.clearRect(0,0,W,H);
+  if(!data || !data.candles || !data.candles.length) return;
+  const cs = data.candles;
+  const cw = (W - padL - padR) / cs.length;
+  let hi = Math.max(...cs.map(c=>c.h)), lo = Math.min(...cs.map(c=>c.l));
+  const sig = data.current_signal;
+  let levels = [];
+  if(sig){ levels = [sig.price, sig.stop, sig.tp]; }
+  (data.signals||[]).slice(-3).forEach(s=>{ levels.push(s.tp, s.stop); });
+  if(levels.length){ hi = Math.max(hi, ...levels); lo = Math.min(lo, ...levels); }
+  const pad = (hi-lo)*0.06 || 1; hi += pad; lo -= pad;
+  const y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  const x = i => padL + i * cw + cw/2;
+
+  // grid + price axis
+  ctx.strokeStyle="#21262d"; ctx.fillStyle="#8b949e"; ctx.font="11px monospace"; ctx.lineWidth=1;
+  for(let k=0;k<=5;k++){
+    const v = lo + (hi-lo)*k/5, yy = Math.round(y(v))+.5;
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W-padR, yy); ctx.stroke();
+    ctx.fillText(fmt(v,5), W-padR+6, yy+4);
+  }
+  // zone
+  if(sig && sig.zone){
+    const z=[sig.zone[0], sig.zone[1]], zhi=Math.max(...z), zlo=Math.min(...z);
+    ctx.fillStyle="rgba(210,153,34,.16)"; ctx.fillRect(padL, y(zhi), W-padL-padR, Math.max(1,y(zlo)-y(zhi)));
+  }
+  // candles
+  cs.forEach((c,i)=>{
+    const up = c.c >= c.o;
+    ctx.strokeStyle = ctx.fillStyle = up ? "#3fb950" : "#f85149";
+    ctx.beginPath(); ctx.moveTo(x(i), y(c.h)); ctx.lineTo(x(i), y(c.l)); ctx.stroke();
+    const top = y(Math.max(c.o,c.c)), bot = y(Math.min(c.o,c.c));
+    ctx.fillRect(x(i)-cw*0.32, top, cw*0.64, Math.max(1, bot-top));
+  });
+  // signal level lines
+  if(sig){
+    const lines = [[sig.price,"#58a6ff"],[sig.tp,"#3fb950"],[sig.stop,"#f85149"]];
+    ctx.lineWidth=1.4; ctx.setLineDash([4,3]);
+    lines.forEach(([v,col])=>{
+      ctx.strokeStyle=col; ctx.beginPath(); ctx.moveTo(padL, y(v)); ctx.lineTo(W-padR, y(v)); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    // entry marker
+    ctx.fillStyle="#58a6ff"; ctx.font="11px monospace";
+    ctx.fillText("signal "+ (sig.dir===1?"LONG":"SHORT") + " " + sig.setup, padL+6, y(sig.price)-5);
+  }
+  // previous signals markers
+  (data.signals||[]).slice(-12).forEach(s=>{
+    const idx = cs.findIndex(c=>c.t.startsWith(s.time.slice(0,16)));
+    if(idx>=0){
+      ctx.fillStyle = s.dir===1 ? "#3fb950" : "#f85149";
+      ctx.beginPath();
+      if(s.dir===1){ const yy=y(cs[idx].l)+8; ctx.moveTo(x(idx),yy); ctx.lineTo(x(idx)-5,yy+8); ctx.lineTo(x(idx)+5,yy+8); }
+      else { const yy=y(cs[idx].h)-8; ctx.moveTo(x(idx),yy); ctx.lineTo(x(idx)-5,yy-8); ctx.lineTo(x(idx)+5,yy-8); }
+      ctx.closePath(); ctx.fill();
+    }
+  });
+  // time labels
+  ctx.fillStyle="#8b949e"; ctx.font="10px monospace";
+  [0, Math.floor(cs.length/2), cs.length-1].forEach(i=>{
+    if(i>=0&&i<cs.length) ctx.fillText(cs[i].t.slice(5,16).replace("T"," "), padL + i*cw, H-8);
+  });
+}
+
+async function loadSymbol(sym){
+  CURRENT_SYM = sym;
+  document.querySelectorAll("#symbtns button").forEach(b=>b.classList.toggle("active", b.dataset.sym===sym));
+  const r = await fetch("/api/chart/"+encodeURIComponent(sym));
+  CURRENT_CHART = await r.json();
+  drawChart(CURRENT_CHART);
+  const c = CURRENT_CHART.ctx || {};
+  document.getElementById("ctxline").innerHTML =
+    `<span>4H bias: <b class="${c.bias===1?'green':'red'}">${c.bias===1?'BULL':c.bias===0?'FLAT':'BEAR'}</b></span>`+
+    `<span>1H ADX: <b>${fmt(c.adx,1)}</b></span>`+
+    `<span>ATR: <b>${fmt(c.atr,4)}</b></span>`+
+    `<span>Session: <b class="${c.session_ok?'green':'orange'}">${c.session_ok?'OPEN':'CLOSED'}</b></span>`+
+    (c.reason?`<span>Status: <b>${c.reason}</b></span>`:"");
+}
+
+function renderSignals(data){
+  const sigs = data.signals || [];
+  const open = sigs.filter(s=>s.status==="open");
+  const cards = document.getElementById("cards");
+  cards.innerHTML = open.length ? open.map(s=>`
+    <div class="signal-card">
+      <div class="top"><b>${s.sym}</b>
+        <span><span class="badge ${s.dir===1?'long':'short'}">${s.dir===1?'LONG':'SHORT'}</span> <span class="badge ${s.setup}">Setup ${s.setup}</span></span>
+      </div>
+      <div class="lvl">
+        <div><span>Entry</span>${s.price}</div>
+        <div><span>SL</span>${s.stop}</div>
+        <div><span>TP</span>${s.tp}</div>
+      </div>
+      <div class="small" style="margin-top:6px">1:${s.rr} · stop ${s.risk_atr} ATR · ADX ${s.adx} · ${s.time}</div>
+    </div>`).join("") : `<div class="small">No open signals right now.</div>`;
+
+  const tb = document.querySelector("#sigtable tbody");
+  const rows = sigs.slice().reverse().slice(0,40);
+  tb.innerHTML = rows.length ? rows.map(s=>`
+    <tr class="sigrow" onclick="loadSymbol('${s.sym}')">
+      <td><b>${s.sym}</b></td><td><span class="badge ${s.setup}">${s.setup}</span></td>
+      <td><span class="badge ${s.dir===1?'long':'short'}">${s.dir===1?'LONG':'SHORT'}</span></td>
+      <td>${s.price}</td><td>${s.stop}</td><td>${s.tp}</td><td>1:${s.rr}</td>
+      <td><span class="badge ${s.status==='closed'?(s.outcome==='TP'?'tp':'sl'):'open'}">${s.status==='closed'?s.outcome:s.status}</span></td>
+      <td class="small">${(s.time||"").slice(0,16)}</td>
+    </tr>`).join("") : `<tr><td colspan="9" class="small">No signals yet — the scanner checks every ${data.params ? "15" : "15"} minutes.</td></tr>`;
+
+  const st = data.stats;
+  document.getElementById("stats").innerHTML = [
+    ["Signals", st.total, "blue"],
+    ["Open", st.open, "blue"],
+    ["Closed", st.closed, ""],
+    ["Win rate", st.win_rate+"%", st.win_rate>=40?"green":""],
+    ["Profit factor", st.pf, st.pf>=1.5?"green":""],
+    ["Net R", (st.net_r>0?"+":"")+st.net_r, st.net_r>=0?"green":"red"],
+  ].map(([k,v,c])=>`<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join("");
+
+  const sc = data.status || {};
+  const syms = sc.symbols || {};
+  document.getElementById("scaninfo").innerHTML =
+    `Last scan: <b>${sc.last_scan || "never"}</b><br>` +
+    `Symbols scanned: ${Object.keys(syms).length}/${SYMBOLS.length}` +
+    (Object.keys(sc.errors||{}).length ? `<br><span class="red">Errors: ${Object.keys(sc.errors).join(", ")}</span>` : "");
+  document.getElementById("clock").textContent = "now " + new Date().toISOString().slice(0,16).replace("T"," ") + " UTC";
+}
+
+async function refresh(){
+  const r = await fetch("/api/data");
+  const data = await r.json();
+  if(!SYMBOLS.length){ SYMBOLS = data.symbols || []; const b=document.getElementById("symbtns");
+    b.innerHTML = SYMBOLS.map(s=>`<button data-sym="${s.name}" onclick="loadSymbol('${s.name}')">${s.name}</button>`).join("");
+    if(SYMBOLS.length){ loadSymbol(SYMBOLS[0].name); }
+  }
+  renderSignals(data);
+  // keep chart current
+  if(CURRENT_SYM){ const cr = await fetch("/api/chart/"+encodeURIComponent(CURRENT_SYM)); CURRENT_CHART = await cr.json(); drawChart(CURRENT_CHART); }
+  const lr = await fetch("/api/log"); const ld = await lr.json();
+  const box = document.getElementById("logbox"); box.textContent = ld.log || ""; box.scrollTop = box.scrollHeight;
+}
+
+async function scanNow(){
+  const btn = event.target; btn.disabled = true; btn.textContent = "Scanning…";
+  try{ await fetch("/api/scan_now",{method:"POST"}); }catch(e){}
+  btn.disabled=false; btn.textContent="Scan now"; await refresh();
+}
+async function testEmail(){
+  const btn = event.target; btn.disabled=true;
+  try{ const r=await fetch("/api/test_email",{method:"POST"}); const j=await r.json(); alert(j.ok?"Test email sent":"Test email written to outbox (no provider configured)"); }catch(e){ alert("failed"); }
+  btn.disabled=false;
+}
+
+refresh(); setInterval(refresh, 30000);
+</script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+[Unit]
+Description=SMC 3TF Trading Bot (dashboard + scanner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+WorkingDirectory=/data/home/smcbot
+ExecStart=/data/home/smcbot/.venv/bin/python /data/home/smcbot/app.py
+Restart=always
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=append:/data/home/smcbot/logs/service.log
+StandardError=append:/data/home/smcbot/logs/service.log
+
+[Install]
+WantedBy=multi-user.target

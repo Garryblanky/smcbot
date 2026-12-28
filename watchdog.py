@@ -92,6 +92,39 @@ def check_heartbeat():
     return True, "heartbeat %.1f min old" % age
 
 
+def check_scan():
+    """Newest scan timestamp from scan_status.json. Catches a loop that still
+    writes heartbeats but never completes a scan cycle."""
+    from config import SCAN_STALE_MIN
+    st = read_json(STATE / "scan_status.json", {})
+    last = st.get("last_scan")
+    if not last:
+        return True, "scan unknown (no last_scan yet)"
+    try:
+        import calendar
+        ts = calendar.timegm(time.strptime(last, "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        return True, "scan unparseable: %s" % last
+    age = (time.time() - ts) / 60.0
+    if age > SCAN_STALE_MIN:
+        return False, "last scan %.0f min old (limit %d)" % (age, SCAN_STALE_MIN)
+    return True, "last scan %.1f min old" % age
+
+
+def check_loop_stuck():
+    """Heartbeat written at least once per symbol during a scan; if the newest
+    heartbeat is older than LOOP_STUCK_MIN the loop is hung mid-cycle."""
+    from config import LOOP_STUCK_MIN
+    hb = read_json(STATE / "heartbeat.json", {})
+    ts = hb.get("ts")
+    if not ts:
+        return False, "heartbeat missing"
+    age = (time.time() - float(ts)) / 60.0
+    if age > LOOP_STUCK_MIN:
+        return False, "loop stuck: heartbeat %.0f min old (limit %d)" % (age, LOOP_STUCK_MIN)
+    return True, "loop ok: heartbeat %.1f min old" % age
+
+
 def check_service():
     try:
         r = subprocess.run(["systemctl", "is-active", "smcbot"], capture_output=True, text=True, timeout=15)
@@ -126,25 +159,34 @@ def try_restart():
 def main():
     st = read_json(WSTATE, {"failing_since": None, "last_alert_ts": 0, "was_failing": False})
     ok_hb, msg_hb = check_heartbeat()
+    ok_scan, msg_scan = check_scan()
+    ok_loop, msg_loop = check_loop_stuck()
     ok_svc, msg_svc = check_service()
     ok_http, msg_http = check_http()
-    healthy = ok_hb and ok_svc and ok_http
-    log("checks: %s | %s | %s -> %s" % (msg_hb, msg_svc, msg_http, "OK" if healthy else "FAIL"))
+    healthy = ok_hb and ok_scan and ok_loop and ok_svc and ok_http
+    log("checks: %s | %s | %s | %s | %s -> %s" % (
+        msg_hb, msg_scan, msg_loop, msg_svc, msg_http, "OK" if healthy else "FAIL"))
 
     if not healthy:
         if not st.get("failing_since"):
             st["failing_since"] = time.time()
         restarted = False
-        if not ok_svc:
+        # Restart when the service is down OR the scan loop is stuck/stale.
+        # A healthy loop sleeps between scans and always gets a fresh progress
+        # heartbeat per symbol, so only a genuine hang trips these checks.
+        if not ok_svc or not ok_loop or not ok_scan:
             restarted = try_restart()
-            log("service not active -> restart attempted: %s" % ("OK" if restarted else "FAILED"))
+            log("probe failed (service=%s loop=%s scan=%s) -> restart attempted: %s" % (
+                ok_svc, ok_loop, ok_scan, "OK" if restarted else "FAILED"))
         now = time.time()
         if now - float(st.get("last_alert_ts") or 0) >= ALERT_GAP_S:
             lines = ["🚨 SMC BOT HEALTH CHECK FAILED", "━" * 32,
                      "heartbeat → %s" % ("OK" if ok_hb else "FAIL: " + msg_hb),
+                     "loop      → %s" % ("OK" if ok_loop else "FAIL: " + msg_loop),
+                     "last scan → %s" % ("OK" if ok_scan else "FAIL: " + msg_scan),
                      "service   → %s" % ("OK" if ok_svc else "FAIL: " + msg_svc),
                      "http      → %s" % ("OK" if ok_http else "FAIL: " + msg_http)]
-            if not ok_svc:
+            if not ok_svc or not ok_loop or not ok_scan:
                 lines.append("restart   → %s" % ("done, now active" if restarted else "attempted, still down"))
             lines.append("failing since → %s UTC" % time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(st["failing_since"])))
             sent = send_tg("\n".join(lines))

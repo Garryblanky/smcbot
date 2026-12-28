@@ -36,6 +36,16 @@ def _now_utc():
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
 
 
+def _progress_hb(note):
+    """Mid-scan heartbeat so the watchdog can distinguish 'slow' from 'hung'."""
+    try:
+        ST.set_heartbeat({"time": _now_utc(), "ts": time.time(),
+                          "pid": __import__("os").getpid(),
+                          "last_tick_ok": False, "note": note[:200]})
+    except Exception:
+        pass
+
+
 def _bar_age_min(df, interval=None):
     """How stale a timeframe is, in minutes.
 
@@ -133,6 +143,10 @@ def scan_all():
     candidates = []
     for name, tv, market in SYMBOLS:
         try:
+            # Progress heartbeat: written before each symbol and after analysis
+            # so the watchdog can tell a slow-but-alive scan from a hung one
+            # (the loop's final heartbeat only lands after scan_all returns).
+            _progress_hb("scanning %s (%s)" % (name, len(status["symbols"])))
             df15 = FEED.bars(name, tv, "15", 500, force=True)
             df1h = FEED.bars(name, tv, "1H", 400, force=True)
             df4h = FEED.bars(name, tv, "240", 400, force=True)
@@ -146,6 +160,7 @@ def scan_all():
                 continue
             sig, ctx = S.analyze(df4h, df1h, df15, name, PARAMS)
             status["symbols"][name] = ctx or {}
+            _progress_hb("scanned %s (%s/%s)" % (name, len(status["symbols"]), len(SYMBOLS)))
             if sig:
                 sig["_rank"] = (2.0 if sig.get("setup") == "A" else 1.0) + \
                                (1.0 - float(sig.get("risk_atr", 2.5)) / 2.5)

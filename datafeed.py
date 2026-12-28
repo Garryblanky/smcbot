@@ -41,6 +41,23 @@ class DataFeed:
         self.ttl = ttl
 
     def fetch_bars(self, tv_symbol, interval, n_bars):
+        # A TradingView reset mid-handshake (ConnectionResetError / OSError in
+        # _send) used to escape and kill the caller's scan cycle, leaving the
+        # scan loop stalled. Retry once on a fresh connection; if the second
+        # attempt also fails the exception propagates and scanner.scan_all
+        # records it as a per-symbol error.
+        last = None
+        for attempt in range(2):
+            try:
+                return self._fetch_bars_once(tv_symbol, interval, n_bars)
+            except (ConnectionError, OSError) as e:
+                last = e
+                if attempt == 0:
+                    time.sleep(1.5)
+                    continue
+        raise last
+
+    def _fetch_bars_once(self, tv_symbol, interval, n_bars):
         ws = websocket.create_connection(WS_URL, timeout=25, header=HEADERS)
         cs, series = _sid("cs"), "s1"
         payloads = [
@@ -50,6 +67,8 @@ class DataFeed:
               '={"symbol":"%s","adjustment":"splits","session":"regular"}' % tv_symbol]),
             ("create_series", [cs, series, series, "symbol_1", interval, n_bars]),
         ]
+        # Note: the send loop stays inside the try so a reset socket is closed
+        # by the finally below and never leaks a file descriptor.
         try:
             for m, p in payloads:
                 ws.send(_pack(m, p)); time.sleep(0.12)

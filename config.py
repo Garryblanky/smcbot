@@ -91,6 +91,15 @@ TG_MIN_INTERVAL = float(os.getenv("SMC_TG_MIN_INTERVAL", "1.1"))
 HEARTBEAT_FILE = STATE_DIR / "heartbeat.json"
 # If the heartbeat is older than this, the watchdog alerts. Must be > 2 x scan interval.
 HEARTBEAT_STALE_MIN = int(os.getenv("SMC_HEARTBEAT_STALE_MIN", "45"))
+# If the newest scan (scan_status.json last_scan) is older than this, the
+# watchdog restarts the bot even when the heartbeat looks fresh (a loop that
+# is running but failing to finish a scan). Must be > 2 x scan interval.
+SCAN_STALE_MIN = int(os.getenv("SMC_SCAN_STALE_MIN", "60"))
+# If the scan loop has not written a heartbeat for this many minutes while a
+# scan is in progress, the loop is considered hung and the watchdog restarts
+# the bot. The loop writes progress heartbeats every few symbols, so this is
+# much shorter than HEARTBEAT_STALE_MIN on purpose.
+LOOP_STUCK_MIN = int(os.getenv("SMC_LOOP_STUCK_MIN", "20"))
 
 # ---- Dashboard auth ----
 # Local control endpoints (/api/scan_now, /api/test_email) require this token

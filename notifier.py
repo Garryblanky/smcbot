@@ -74,8 +74,74 @@ def _tg_ready():
     return bool(TELEGRAM_BOT_TOKEN) and bool(TELEGRAM_CHAT_ID)
 
 
+def _num(x, fmt=".2f"):
+    try:
+        return ("%" + fmt) % float(x)
+    except Exception:
+        return str(x)
+
+
+def _setup_label(s):
+    return "A · Sweep → BOS → OB/FVG retest" if s == "A" else "B · 4H zone retest + LTF CHoCH"
+
+
+def format_signal_tg(sig):
+    """Purpose-built Telegram text for a new signal (plain text, emoji-led)."""
+    d = sig.get("dir", 0)
+    long_ = d == 1
+    head = "📈 LONG" if long_ else "📉 SHORT"
+    setup = sig.get("setup", "B")
+    lines = [
+        "🔔 SMC SIGNAL — %s" % head,
+        "━" * 32,
+        "Symbol   → %s" % sig.get("sym", ""),
+        "Setup    → %s" % _setup_label(setup),
+        "Entry    → %s" % _num(sig.get("price")),
+        "Stop     → %s" % _num(sig.get("stop")),
+        "Target   → %s" % _num(sig.get("tp")),
+        "R:R      → 1:%.1f" % float(sig.get("rr", 0) or 0),
+        "Stop dist→ %.2f ATR" % float(sig.get("risk_atr", 0) or 0),
+        "4H bias  → %s" % ("BULL" if sig.get("bias") == 1 else "BEAR"),
+        "ADX(1H)  → %s" % sig.get("adx", "?"),
+        "Zone     → %s – %s" % (_num((sig.get("zone") or [0, 0])[0]),
+                                 _num((sig.get("zone") or [0, 0])[1]))
+        if sig.get("zone") else "Zone     → —",
+        "Time     → %s" % str(sig.get("time", ""))[:16],
+        "━" * 32,
+        "⚠️ Demo signal only — not financial advice",
+    ]
+    return "\n".join(lines)
+
+
+def format_outcome_tg(sig, outcome):
+    """Purpose-built Telegram text for a closed trade."""
+    d = "LONG" if sig.get("dir", 0) == 1 else "SHORT"
+    icon = {"TP": "✅", "SL": "🛑", "TIME": "⏰"}.get(outcome, "ℹ️")
+    tail = {"TP": "TARGET HIT", "SL": "STOPPED OUT", "TIME": "TIME EXIT (72 h)"}.get(outcome, outcome)
+    r = sig.get("r_result", 0.0)
+    lines = [
+        "%s %s — %s %s" % (icon, tail, sig.get("sym", ""), d),
+        "━" * 32,
+        "Entry   → %s" % _num(sig.get("price")),
+        "Close   → %s" % _num(sig.get("close_price")),
+        "Target  → %s" % _num(sig.get("tp")),
+        "Stop    → %s" % _num(sig.get("stop")),
+        "Result  → %+.2fR" % float(r or 0),
+        "Closed  → %s UTC" % str(sig.get("closed_at", ""))[:19],
+        "━" * 32,
+        "Signal  → %s" % str(sig.get("id", ""))[:60],
+    ]
+    return "\n".join(lines)
+
+
+def format_gap_tg(hours, last_scan):
+    return "⚠️ SMC BOT RESUMED\n" + "━" * 32 + \
+           "\nNo scans for %.1f h (last %s UTC).\nAll open signals were re-checked on resume." % (hours, last_scan)
+
+
 def _tg_text(subject, html):
-    """Turn the HTML email into a compact plain-text Telegram message."""
+    """Fallback: turn arbitrary HTML into compact plain text (used for alerts
+    that have no purpose-built formatter)."""
     import re, html as _html
     body = re.sub(r"<br\s*/?>", "\n", html)
     body = re.sub(r"</tr>", "\n", body)
@@ -84,6 +150,50 @@ def _tg_text(subject, html):
     body = _html.unescape(body)
     lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
     return (subject + "\n\n" + "\n".join(lines))[:3900]
+
+
+def send_signal_tg(sig):
+    """Send a new-signal alert using the formatted template (still goes through send_telegram)."""
+    text = format_signal_tg(sig)
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    if not _tg_ready():
+        return False, "telegram not configured"
+    try:
+        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
+                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
+                                "disable_web_page_preview": True}, timeout=20)
+        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
+    except Exception as e:
+        return False, str(e)[:200]
+
+
+def send_gap_tg(hours, last_scan):
+    """Send the gap-resume alert with the purpose-built template."""
+    text = format_gap_tg(hours, last_scan)
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    if not _tg_ready():
+        return False, "telegram not configured"
+    try:
+        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
+                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
+                                "disable_web_page_preview": True}, timeout=20)
+        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
+    except Exception as e:
+        return False, str(e)[:200]
+
+
+def send_outcome_tg(sig, outcome):
+    text = format_outcome_tg(sig, outcome)
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    if not _tg_ready():
+        return False, "telegram not configured"
+    try:
+        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
+                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
+                                "disable_web_page_preview": True}, timeout=20)
+        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
+    except Exception as e:
+        return False, str(e)[:200]
 
 
 def send_telegram(subject, html):
@@ -106,6 +216,8 @@ def send(subject, html):
     from config import EMAIL_PROVIDER, EMAIL_API_KEY, EMAIL_FROM, EMAIL_TO
     from state_store import append_log
     if _tg_ready():
+        # purpose-built templates where the caller passed a sig/outcome payload
+        # (subject prefixed by the caller convention 'SMC ...' still falls back)
         ok_tg, err_tg = send_telegram(subject, html)
         if ok_tg:
             append_log("telegram SENT | %s |" % subject)

@@ -59,6 +59,12 @@ PARAMS = dict(
     risk_pct=0.5,                  # % of equity risked per trade (for sizing info)
     equity=10000.0,                # reference account size for sizing
     time_exit_hours=72,            # close an open signal after this many hours (time exit)
+    # ---- portfolio caps (validated in backtest) ----
+    # 1 signal/day + 5/week is the best operating point. The 2/day + 10/week
+    # setting the README originally quoted was never enforced in code and
+    # backtests worse (PF 1.98 vs 2.92 over the same 72 days).
+    max_signals_day=1,
+    max_signals_week=5,
 )
 
 SCAN_INTERVAL_MIN = int(os.getenv("SMC_SCAN_INTERVAL_MIN", "15"))

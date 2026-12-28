@@ -22,14 +22,17 @@ app = Flask(__name__)
 
 def stats():
     sigs = ST.load_signals()
-    closed = [x for x in sigs if x.get("status") == "closed"]
-    open_ = [x for x in sigs if x.get("status") == "open"]
+    # "capped" candidates were skipped by the daily/weekly cap: they are not
+    # trades and must not count in any performance statistic.
+    live = [x for x in sigs if x.get("status") != "capped"]
+    closed = [x for x in live if x.get("status") == "closed"]
+    open_ = [x for x in live if x.get("status") == "open"]
     wins = [x for x in closed if x.get("outcome") == "TP"]
     losses = [x for x in closed if x.get("outcome") == "SL"]
     net_r = sum(x.get("r_result", 0) for x in closed)
     gp = sum(x.get("r_result", 0) for x in wins)
     gl = -sum(x.get("r_result", 0) for x in losses)
-    return dict(total=len(sigs), closed=len(closed), open=len(open_),
+    return dict(total=len(live), closed=len(closed), open=len(open_),
                 wins=len(wins), losses=len(losses),
                 win_rate=round(100 * len(wins) / len(closed), 1) if closed else 0.0,
                 net_r=round(net_r, 1),

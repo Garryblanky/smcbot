@@ -86,3 +86,39 @@ If no provider is configured, emails are saved to `state/outbox/` and logged.
 - The 10 symbols are: XAUUSD, EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, NZDUSD, USDCAD, EURJPY, BTCUSD.
 - The session window is 07:00–17:00 UTC (forex); BTCUSD is allowed 24/7.
 - The scanner runs every 15 minutes; you can also press **Scan now** in the dashboard.
+
+## Hardening for live use (added 2026-12-28)
+
+Changes made so the bot is safe to treat as if real capital were on it:
+
+| Area | What was wrong | What it does now |
+|---|---|---|
+| **Alert delivery** | A failed Telegram send fell through to a broken email provider and the message was lost in `state/outbox` | Every alert goes through `notifier.deliver()`: Telegram → email → persistent queue (`state/alerts_pending.json`), retried on every scan. Dead-lettered only after 20 attempts, and that is logged (`state/alerts_dead.json`) |
+| **Telegram rate limit** | No spacing of messages; Telegram 429s were possible | Messages to the chat are spaced ≥1.1 s apart, 429 `retry_after` is honoured, 5xx/network errors retried twice |
+| **Lost close alerts** | If the process died after writing a close but before sending the message, the outcome alert was lost | Close is committed atomically (`state_store.update_signal`), then queued; `reconcile_closed_alerts()` sends any missing outcome alert exactly once (last 7 days) |
+| **Stale market data** | A dead/stale TradingView feed would be scanned anyway and could emit a signal off old bars | A symbol is skipped (and logged: `STALE <sym> …`) unless every timeframe's newest bar is current: staleness is measured to the bar's OPEN time and allowed up to `SMC_MAX_BAR_AGE_MIN` (120) + the bar interval (so a 4H bar is valid up to 360 min). Disable with 0 |
+| **Time exit** | Age was measured from `created` (scan time), not from the signal bar's time | Age is measured from the signal bar's timestamp; `close_price` is the price at the close check |
+| **TP/SL detection** | Only the current quote was checked, so a wick between two 15-min scans could hit TP or SL unseen | The 15M OHLC path since the signal is checked bar-by-bar (high/low), then the quote. If one bar touches both levels, **SL wins** (stop-first, same as the backtest) |
+| **Watchdog** | Nothing noticed if the process hung or died | `watchdog.py` (cron every 10 min) checks heartbeat file, `systemctl is-active smcbot`, and `/healthz`; restarts the service if down, sends one Telegram alert (30 min throttle) and a "recovered" message |
+| **Heartbeat** | No liveness signal | `app.py` writes `state/heartbeat.json` after every loop tick and at startup; `/api/data` exposes it |
+| **Control-endpoint auth** | `POST /api/scan_now` and `/api/test_email` were unauthenticated | Both require the API token (`X-Auth` header / `?token=`); token is generated once in `state/api_token` (0600) or set with `SMC_API_TOKEN`. `SMC_READ_TOKEN` optionally locks the whole dashboard |
+| **State backups** | Only `signals.json.bak` snapshot lines | `backup.py` (cron 00:10 UTC) copies state to `state/backups/YYYYMMDD/`, keeping 14 days |
+| **Merge precedence** | Fixed in 2026-12-28: a closed record on disk can never be reopened or have its outcome overwritten by a stale scan; incoming outcome fills a missing one | `state_store._merge` documented precedence: closed > open; disk-closed wins on conflict |
+
+### Cron jobs (installed on the VM)
+
+```
+# every 10 min: watchdog (heartbeat + service + healthz, restarts + alerts)
+*/10 * * * * cd ~/smcbot && .venv/bin/python probe.py
+
+# 00:10 UTC daily: state snapshot
+10 0 * * * cd ~/smcbot && .venv/bin/python backup.py
+```
+
+Logs: `logs/watchdog.log`, `logs/probe.log`.
+
+### Dashboard token
+
+`state/api_token` holds the token for **Scan now** and **Test email**. The
+dashboard asks for it once per browser tab (kept in `sessionStorage`). Read
+it on the server with `cat ~/smcbot/state/api_token`.

@@ -1,0 +1,10 @@
+[Unit]
+Description=SMC bot daily state snapshot
+
+[Service]
+Type=oneshot
+User=user
+WorkingDirectory=/data/home/smcbot
+ExecStart=/data/home/smcbot/.venv/bin/python /data/home/smcbot/backup.py
+StandardOutput=append:/data/home/smcbot/logs/probe.log
+StandardError=append:/data/home/smcbot/logs/probe.log

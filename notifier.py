@@ -1,9 +1,13 @@
-"""Email notifications via HTTPS (SMTP is blocked on this VM).
+"""Notifications: Telegram (primary, HTTPS) + HTTPS email API. SMTP is blocked
+on this VM.
 
-Providers: resend | sendgrid | brevo | none.  Configure SMC_EMAIL_PROVIDER,
-SMC_EMAIL_API_KEY, SMC_EMAIL_FROM, SMC_EMAIL_TO (comma separated) in env/.env.
-If nothing is configured, emails are written to state/outbox/ and logged so
-nothing is lost.
+Every alert goes through `deliver()`:
+  - try Telegram first (purpose-built plain-text templates);
+  - on failure fall back to the email provider (if configured);
+  - if both fail the alert is written to state/alerts_pending.json and retried
+    on the next scan (`flush_alerts`).  An alert is only dropped (moved to
+    state/alerts_dead.json) after ALERT_MAX_ATTEMPTS tries, and that itself is
+    logged.  Nothing is ever silently lost.
 """
 import json, os, time
 from pathlib import Path
@@ -12,6 +16,8 @@ import requests
 ROOT = Path(__file__).resolve().parent
 OUTBOX = ROOT / "state" / "outbox"
 OUTBOX.mkdir(parents=True, exist_ok=True)
+
+DEFAULT_MAX_ATTEMPTS = 20
 
 
 def _esc(s):
@@ -152,109 +158,213 @@ def _tg_text(subject, html):
     return (subject + "\n\n" + "\n".join(lines))[:3900]
 
 
-def send_signal_tg(sig):
-    """Send a new-signal alert using the formatted template (still goes through send_telegram)."""
-    text = format_signal_tg(sig)
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+# ------------------------------------------------------------------ telegram
+_tg_last_sent = 0.0
+
+
+def _tg_send_text(text, retries=2):
+    """POST to Telegram sendMessage with retry on network error / 429 / 5xx.
+
+    Returns (ok, err).  Honours retry_after from Telegram 429 responses and
+    spaces messages at least TG_MIN_INTERVAL apart (Telegram documents
+    "avoid more than one message per second in a single chat").
+    """
+    global _tg_last_sent
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TG_MIN_INTERVAL
     if not _tg_ready():
         return False, "telegram not configured"
-    try:
-        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
-                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
-                                "disable_web_page_preview": True}, timeout=20)
-        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
-    except Exception as e:
-        return False, str(e)[:200]
+    last_err = ""
+    for attempt in range(retries + 1):
+        try:
+            gap = time.time() - _tg_last_sent
+            if gap < TG_MIN_INTERVAL:
+                time.sleep(TG_MIN_INTERVAL - gap)
+            r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
+                              json={"chat_id": TELEGRAM_CHAT_ID, "text": text[:4096],
+                                    "disable_web_page_preview": True}, timeout=20)
+            _tg_last_sent = time.time()
+            if r.status_code == 200 and r.json().get("ok"):
+                return True, ""
+            last_err = r.text[:200]
+            if r.status_code == 429:
+                try:
+                    wait = float(r.json().get("parameters", {}).get("retry_after", 2))
+                except Exception:
+                    wait = 2.0
+                time.sleep(min(wait, 30))
+                continue
+            if r.status_code >= 500:
+                time.sleep(1.5)
+                continue
+            return False, last_err
+        except Exception as e:
+            last_err = str(e)[:200]
+            time.sleep(1.0)
+    return False, last_err
+
+
+def send_signal_tg(sig):
+    return _tg_send_text(format_signal_tg(sig))
 
 
 def send_gap_tg(hours, last_scan):
-    """Send the gap-resume alert with the purpose-built template."""
-    text = format_gap_tg(hours, last_scan)
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-    if not _tg_ready():
-        return False, "telegram not configured"
-    try:
-        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
-                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
-                                "disable_web_page_preview": True}, timeout=20)
-        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
-    except Exception as e:
-        return False, str(e)[:200]
+    return _tg_send_text(format_gap_tg(hours, last_scan))
 
 
 def send_outcome_tg(sig, outcome):
-    text = format_outcome_tg(sig, outcome)
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-    if not _tg_ready():
-        return False, "telegram not configured"
-    try:
-        r = requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
-                          json={"chat_id": TELEGRAM_CHAT_ID, "text": text,
-                                "disable_web_page_preview": True}, timeout=20)
-        return (r.status_code == 200 and r.json().get("ok")), r.text[:200]
-    except Exception as e:
-        return False, str(e)[:200]
+    return _tg_send_text(format_outcome_tg(sig, outcome))
 
 
 def send_telegram(subject, html):
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-    try:
-        r = requests.post(
-            "https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": _tg_text(subject, html),
-                  "disable_web_page_preview": True},
-            timeout=20)
-        if r.status_code == 200 and r.json().get("ok"):
-            return True, ""
-        return False, r.text[:200]
-    except Exception as e:
-        return False, str(e)[:200]
+    return _tg_send_text(_tg_text(subject, html))
 
 
-def send(subject, html):
-    """Send via Telegram (primary) and/or HTTPS email API; outbox fallback."""
+# ------------------------------------------------------------------ email
+def _send_email(subject, html):
+    """HTTPS email API. Returns (ok, err, configured)."""
     from config import EMAIL_PROVIDER, EMAIL_API_KEY, EMAIL_FROM, EMAIL_TO
-    from state_store import append_log
-    if _tg_ready():
-        # purpose-built templates where the caller passed a sig/outcome payload
-        # (subject prefixed by the caller convention 'SMC ...' still falls back)
-        ok_tg, err_tg = send_telegram(subject, html)
-        if ok_tg:
-            append_log("telegram SENT | %s |" % subject)
-            return True
-    ok = False
-    err = ""
-    if _provider_ready():
-        try:
-            if EMAIL_PROVIDER == "resend":
-                r = requests.post("https://api.resend.com/emails",
-                    headers={"Authorization": "Bearer " + EMAIL_API_KEY, "Content-Type": "application/json"},
-                    json={"from": EMAIL_FROM, "to": EMAIL_TO, "subject": subject, "html": html}, timeout=20)
-                ok = r.status_code in (200, 201)
-                err = r.text[:200]
-            elif EMAIL_PROVIDER == "sendgrid":
-                r = requests.post("https://api.sendgrid.com/v3/mail/send",
-                    headers={"Authorization": "Bearer " + EMAIL_API_KEY, "Content-Type": "application/json"},
-                    json={"personalizations": [{"to": [{"email": x} for x in EMAIL_TO]}],
-                          "from": {"email": EMAIL_FROM}, "subject": subject,
-                          "content": [{"type": "text/html", "value": html}]}, timeout=20)
-                ok = r.status_code in (200, 202)
-                err = r.text[:200]
-            elif EMAIL_PROVIDER == "brevo":
-                r = requests.post("https://api.brevo.com/v3/smtp/email",
-                    headers={"api-key": EMAIL_API_KEY, "Content-Type": "application/json"},
-                    json={"sender": {"email": EMAIL_FROM}, "to": [{"email": x} for x in EMAIL_TO],
-                          "subject": subject, "htmlContent": html}, timeout=20)
-                ok = r.status_code in (200, 201)
-                err = r.text[:200]
-        except Exception as e:
-            err = str(e)[:200]
-    if not ok:
-        fn = OUTBOX / ("%s_%d.html" % (time.strftime("%Y%m%d_%H%M%S", time.gmtime()), int(time.time() * 1000) % 100000))
+    if not _provider_ready():
+        return False, "no email provider configured", False
+    try:
+        if EMAIL_PROVIDER == "resend":
+            r = requests.post("https://api.resend.com/emails",
+                headers={"Authorization": "Bearer " + EMAIL_API_KEY, "Content-Type": "application/json"},
+                json={"from": EMAIL_FROM, "to": EMAIL_TO, "subject": subject, "html": html}, timeout=20)
+            ok = r.status_code in (200, 201)
+        elif EMAIL_PROVIDER == "sendgrid":
+            r = requests.post("https://api.sendgrid.com/v3/mail/send",
+                headers={"Authorization": "Bearer " + EMAIL_API_KEY, "Content-Type": "application/json"},
+                json={"personalizations": [{"to": [{"email": x} for x in EMAIL_TO]}],
+                      "from": {"email": EMAIL_FROM}, "subject": subject,
+                      "content": [{"type": "text/html", "value": html}]}, timeout=20)
+            ok = r.status_code in (200, 202)
+        elif EMAIL_PROVIDER == "brevo":
+            r = requests.post("https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": EMAIL_API_KEY, "Content-Type": "application/json"},
+                json={"sender": {"email": EMAIL_FROM}, "to": [{"email": x} for x in EMAIL_TO],
+                      "subject": subject, "htmlContent": html}, timeout=20)
+            ok = r.status_code in (200, 201)
+        else:
+            return False, "unknown email provider %s" % EMAIL_PROVIDER, True
+        return ok, ("" if ok else r.text[:200]), True
+    except Exception as e:
+        return False, str(e)[:200], True
+
+
+def _to_outbox(subject, html):
+    fn = OUTBOX / ("%s_%d.html" % (time.strftime("%Y%m%d_%H%M%S", time.gmtime()), int(time.time() * 1000) % 100000))
+    try:
         fn.write_text("<h1>%s</h1>%s" % (_esc(subject), html))
-        err = err or "no email provider configured"
-        if _tg_ready():
-            err = "telegram: " + err_tg + " | email: " + err
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ delivery
+def _text_for(rec):
+    kind = rec.get("kind")
+    if kind == "signal":
+        return format_signal_tg(rec["sig"])
+    if kind == "outcome":
+        return format_outcome_tg(rec["sig"], rec.get("outcome", ""))
+    if kind == "gap":
+        return format_gap_tg(rec.get("hours", 0), rec.get("last_scan", ""))
+    return _tg_text(rec.get("subject", ""), rec.get("html", ""))
+
+
+def _deliver_now(rec):
+    """Try Telegram then email for one alert record. Returns (ok, err)."""
     from state_store import append_log
-    append_log("email %s | %s | %s" % ("SENT" if ok else "OUTBOX", subject, "" if ok else err))
-    return ok
+    ok, err = _tg_send_text(_text_for(rec))
+    if ok:
+        append_log("telegram SENT | %s |" % rec.get("subject", ""))
+        return True, ""
+    ok_e, err_e, configured = _send_email(rec.get("subject", ""), rec.get("html", ""))
+    if ok_e:
+        append_log("email SENT | %s |" % rec.get("subject", ""))
+        return True, ""
+    if configured:
+        append_log("email FAILED | %s | %s" % (rec.get("subject", ""), err_e))
+    msg = "telegram: %s" % err
+    if configured:
+        msg += " | email: %s" % err_e
+    return False, msg
+
+
+def _max_attempts():
+    try:
+        from config import ALERT_MAX_ATTEMPTS
+        return int(ALERT_MAX_ATTEMPTS)
+    except Exception:
+        return DEFAULT_MAX_ATTEMPTS
+
+
+def _park_dead(rec, err):
+    from state_store import load_dead, save_dead, append_log
+    dead = load_dead()
+    dead.append(rec)
+    save_dead(dead)
+    append_log("ALERT DEAD after %d attempts | %s | %s" % (int(rec.get("attempts", 0)), rec.get("subject", ""), err))
+
+
+def deliver(rec):
+    """Deliver an alert with persistence: on failure the record is queued for
+    retry on the next scan (state/alerts_pending.json)."""
+    from state_store import load_alerts, save_alerts, append_log
+    ok, err = _deliver_now(rec)
+    if ok:
+        return True, ""
+    rec["attempts"] = int(rec.get("attempts", 0)) + 1
+    rec["first_ts"] = rec.get("first_ts") or time.time()
+    rec["last_err"] = err
+    rec["last_try"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+    if rec["attempts"] >= _max_attempts():
+        _park_dead(rec, err)
+        return False, err
+    pending = load_alerts()
+    pending.append(rec)
+    save_alerts(pending)
+    append_log("ALERT QUEUED (attempt %d) | %s | %s" % (rec["attempts"], rec.get("subject", ""), err))
+    return False, err
+
+
+def flush_alerts():
+    """Retry queued alerts. Called at the end of every scan/monitor cycle.
+    Returns (sent_count, remaining_count)."""
+    from state_store import load_alerts, save_alerts, append_log
+    pending = load_alerts()
+    if not pending:
+        return 0, 0
+    keep, sent = [], 0
+    for rec in pending:
+        ok, err = _deliver_now(rec)
+        if ok:
+            sent += 1
+            continue
+        rec["attempts"] = int(rec.get("attempts", 0)) + 1
+        rec["last_err"] = err
+        rec["last_try"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        if rec["attempts"] >= _max_attempts():
+            _park_dead(rec, err)
+        else:
+            keep.append(rec)
+    save_alerts(keep)
+    if sent or keep:
+        append_log("alert queue: sent %d, still pending %d" % (sent, len(keep)))
+    return sent, len(keep)
+
+
+# ------------------------------------------------------------------ legacy
+def send(subject, html):
+    """Generic alert (used for test emails). Telegram first, then email, then
+    outbox. Returns True if delivered by any channel."""
+    if _tg_ready():
+        ok, err = send_telegram(subject, html)
+        if ok:
+            return True
+    ok, err, configured = _send_email(subject, html)
+    if ok:
+        return True
+    _to_outbox(subject, html)
+    from state_store import append_log
+    append_log("email OUTBOX | %s | %s" % (subject, (err or "")[:120]))
+    return False

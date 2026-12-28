@@ -1,5 +1,6 @@
 """SMC 3TF bot configuration. Secrets come from environment / .env only."""
 import os
+import secrets
 from pathlib import Path
 try:
     from dotenv import load_dotenv
@@ -69,3 +70,47 @@ PARAMS = dict(
 
 SCAN_INTERVAL_MIN = int(os.getenv("SMC_SCAN_INTERVAL_MIN", "15"))
 PORT = int(os.getenv("SMC_PORT", "8000"))
+
+# ---- Data freshness guards ----
+# A signal is only emitted when all three timeframes are fresh. If TradingView
+# stops updating (weekend, feed outage, lag), the bot must stay silent instead
+# of alerting off stale bars. 0 = disabled.
+MAX_BAR_AGE_MIN = int(os.getenv("SMC_MAX_BAR_AGE_MIN", "120"))
+# Quotes older than this are not trusted for TP/SL checks. 0 = disabled.
+MAX_QUOTE_AGE_MIN = int(os.getenv("SMC_MAX_QUOTE_AGE_MIN", "60"))
+
+# ---- Alerts ----
+# An alert that fails to send is persisted and re-delivered on the next scan.
+# Give up on one after this many attempts (kept in the dead-letter file).
+ALERT_MAX_ATTEMPTS = int(os.getenv("SMC_ALERT_MAX_ATTEMPTS", "20"))
+# Minimum seconds between two messages to the same Telegram chat.
+# Telegram documents "avoid more than one message per second in a single chat".
+TG_MIN_INTERVAL = float(os.getenv("SMC_TG_MIN_INTERVAL", "1.1"))
+
+# ---- Heartbeat (written every loop tick, watched by smcbot-watchdog) ----
+HEARTBEAT_FILE = STATE_DIR / "heartbeat.json"
+# If the heartbeat is older than this, the watchdog alerts. Must be > 2 x scan interval.
+HEARTBEAT_STALE_MIN = int(os.getenv("SMC_HEARTBEAT_STALE_MIN", "45"))
+
+# ---- Dashboard auth ----
+# Local control endpoints (/api/scan_now, /api/test_email) require this token
+# in an X-Auth header or ?token= query parameter. If the env var is empty the
+# token is generated once and stored in state/api_token (0600) so that the
+# dashboard, the CLI and the tests all agree on the same value.
+def _load_api_token():
+    p = STATE_DIR / "api_token"
+    try:
+        t = p.read_text().strip()
+        if t:
+            return t
+    except Exception:
+        pass
+    t = secrets.token_urlsafe(24)
+    try:
+        p.write_text(t + "\n")
+        os.chmod(p, 0o600)
+    except Exception:
+        pass
+    return t
+
+API_TOKEN = os.getenv("SMC_API_TOKEN", "") or _load_api_token()

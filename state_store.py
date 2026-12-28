@@ -1,4 +1,4 @@
-"""Persistent state: signals, outcomes, open trades, scan log."""
+"""Persistent state: signals, outcomes, alert queue, scan log, heartbeat."""
 import json, os, threading, time
 from pathlib import Path
 
@@ -8,6 +8,10 @@ LOCK = threading.Lock()
 SIGNALS_FILE = STATE / "signals.json"
 OPEN_FILE = STATE / "open_trades.json"
 SCAN_FILE = STATE / "scan_status.json"
+HEARTBEAT_FILE = STATE / "heartbeat.json"
+ALERTS_FILE = STATE / "alerts_pending.json"
+DEAD_FILE = STATE / "alerts_dead.json"
+API_TOKEN_FILE = STATE / "api_token"
 LOG_FILE = ROOT / "logs" / "bot.log"
 SIGNALS_BAK = STATE / "signals.json.bak"
 
@@ -48,30 +52,44 @@ def load_signals():
 
 
 def _merge(disk, sigs):
-    """Merge incoming sigs with what is on disk; a closed record never reverts."""
-    by_id, order = {}, []
-    for rec in list(sigs) + (disk if isinstance(disk, list) else []):
+    """Merge incoming sigs with what is on disk; a closed record never reverts.
+
+    Precedence per id:
+      - closed beats open (either side);
+      - two closed records: the on-disk one wins, unless it has no outcome
+        (then the incoming one fills in the outcome/close data);
+      - two open records: the incoming one wins (it is newer);
+      - a record only on one side is kept.
+    """
+    disk_list = disk if isinstance(disk, list) else []
+    disk_by_id = {x.get("id"): x for x in disk_list if x.get("id")}
+    seen, out = set(), []
+    for rec in sigs:                      # incoming first, keeps order
         rid = rec.get("id")
         if not rid:
-            order.append(rec)
+            out.append(rec)
             continue
-        old = by_id.get(rid)
-        if old is None:
-            by_id[rid] = rec
-            order.append(rid)
-        else:
-            if old.get("status") == "closed":
-                if rec.get("status") == "closed" and not old.get("outcome") and rec.get("outcome"):
-                    by_id[rid] = rec  # fill in a missing outcome
-                # otherwise keep the closed one; never reopen
-            elif rec.get("status") == "closed":
-                by_id[rid] = rec
-    out = []
-    for item in order:
-        if isinstance(item, str):
-            out.append(by_id[item])
-        else:
-            out.append(item)
+        if rid in seen:
+            continue
+        seen.add(rid)
+        d = disk_by_id.get(rid)
+        if d is not None:
+            d_closed, r_closed = d.get("status") == "closed", rec.get("status") == "closed"
+            if d_closed:
+                if r_closed and not d.get("outcome") and rec.get("outcome"):
+                    rec = dict(d, **{k: v for k, v in rec.items() if v is not None})
+                    rec["status"] = "closed"
+                else:
+                    rec = d
+            # d open + rec closed -> rec (close wins)
+            # d open + rec open  -> rec (newer)
+        out.append(rec)
+    for rec in disk_list:                 # disk-only records
+        rid = rec.get("id")
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        out.append(rec)
     return out
 
 
@@ -83,6 +101,20 @@ def save_signals(sigs):
         _backup_signals()
         _write(SIGNALS_FILE, final)
         return final
+
+
+# ------------------------------------------------------------------ signals
+def update_signal(sid, fields):
+    """Atomically update one record (by id) in signals.json and return it."""
+    with LOCK:
+        sigs = _read(SIGNALS_FILE, [])
+        for x in sigs:
+            if x.get("id") == sid:
+                x.update(fields)
+                _backup_signals()
+                _write(SIGNALS_FILE, sigs)
+                return x
+    return None
 
 
 def load_open():
@@ -99,6 +131,41 @@ def set_scan_status(d):
 
 def get_scan_status():
     return _read(SCAN_FILE, {"last_scan": None, "symbols": {}, "errors": {}})
+
+
+def set_heartbeat(data):
+    try:
+        _write(HEARTBEAT_FILE, data)
+    except Exception:
+        pass
+
+
+def get_heartbeat():
+    return _read(HEARTBEAT_FILE, {})
+
+
+# ------------------------------------------------------------------ alerts
+def load_alerts():
+    """Pending alert records. Shape:
+    {kind: "signal"|"outcome"|"gap", sig: {...}, outcome: str|None,
+     subject: str, html: str, attempts: int, first_ts: float, last_err: str}"""
+    data = _read(ALERTS_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def save_alerts(alerts):
+    with LOCK:
+        _write(ALERTS_FILE, alerts)
+
+
+def load_dead():
+    data = _read(DEAD_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def save_dead(dead):
+    with LOCK:
+        _write(DEAD_FILE, dead)
 
 
 def append_log(line):

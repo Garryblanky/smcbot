@@ -2,6 +2,11 @@
 Description=SMC 3TF Trading Bot (dashboard + scanner)
 After=network-online.target
 Wants=network-online.target
+# If the bot crashes more than 5 times in 10 minutes, systemd stops trying.
+# The watchdog (cron, every 10 min) sees the dead service, restarts it and
+# alerts Telegram, so a crash-loop cannot go unnoticed or spin forever.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple

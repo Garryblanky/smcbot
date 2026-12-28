@@ -96,6 +96,13 @@ td{padding:6px;border-bottom:1px solid #21262d}
 
 <script>
 let CURRENT_SYM = null, CURRENT_CHART = null, SYMBOLS = [];
+// Control endpoints (scan now / test email) require the API token from
+// state/api_token. The dashboard asks once and keeps it for the tab session.
+function authToken(){
+  let t = sessionStorage.getItem("smc_token") || "";
+  if(!t){ t = prompt("API token (from state/api_token on the server):") || ""; if(t) sessionStorage.setItem("smc_token", t.trim()); }
+  return t.trim();
+}
 const fmt = (v, d=3) => (v===null||v===undefined||isNaN(v)) ? "—" : Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
 
 function drawChart(data){
@@ -243,13 +250,24 @@ async function refresh(){
 }
 
 async function scanNow(){
-  const btn = event.target; btn.disabled = true; btn.textContent = "Scanning…";
-  try{ await fetch("/api/scan_now",{method:"POST"}); }catch(e){}
+  const btn = event.target; const t = authToken();
+  if(!t){ alert("A token is required for Scan now."); return; }
+  btn.disabled = true; btn.textContent = "Scanning…";
+  try{
+    const r = await fetch("/api/scan_now",{method:"POST",headers:{"X-Auth":t}});
+    if(r.status===401){ sessionStorage.removeItem("smc_token"); alert("Wrong API token — try again."); }
+  }catch(e){}
   btn.disabled=false; btn.textContent="Scan now"; await refresh();
 }
 async function testEmail(){
-  const btn = event.target; btn.disabled=true;
-  try{ const r=await fetch("/api/test_email",{method:"POST"}); const j=await r.json(); alert(j.ok?"Test email sent":"Test email written to outbox (no provider configured)"); }catch(e){ alert("failed"); }
+  const btn = event.target; const t = authToken();
+  if(!t){ alert("A token is required for Test email."); return; }
+  btn.disabled=true;
+  try{
+    const r=await fetch("/api/test_email",{method:"POST",headers:{"X-Auth":t}});
+    if(r.status===401){ sessionStorage.removeItem("smc_token"); alert("Wrong API token — try again."); }
+    else { const j=await r.json(); alert(j.ok?"Test email sent":"Test email written to outbox (no provider configured)"); }
+  }catch(e){ alert("failed"); }
   btn.disabled=false;
 }
 

@@ -19,3 +19,6 @@ venv/
 *.bak
 *.bak.*
 .DS_Store
+
+# Local pre-deploy backups
+.pre_harden_*/

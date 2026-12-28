@@ -1,0 +1,11 @@
+[Unit]
+Description=SMC bot watchdog (heartbeat, service, healthz checks)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=user
+WorkingDirectory=/data/home/smcbot
+ExecStart=/data/home/smcbot/.venv/bin/python /data/home/smcbot/probe.py
+StandardOutput=append:/data/home/smcbot/logs/probe.log
+StandardError=append:/data/home/smcbot/logs/probe.log

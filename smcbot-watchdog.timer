@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the SMC bot watchdog every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=30s
+Unit=smcbot-watchdog.service
+
+[Install]
+WantedBy=timers.target
